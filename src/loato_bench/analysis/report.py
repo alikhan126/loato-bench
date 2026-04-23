@@ -47,6 +47,33 @@ CLASSIFIER_DISPLAY = {
     "mlp": "MLP",
 }
 
+# Short labels for embedding × classifier column headers in disaggregated heatmap
+EMBEDDING_SHORT = {
+    "minilm": "Mini",
+    "bge_large": "BGE",
+    "instructor": "Instr",
+    "openai_small": "OAI",
+    "e5_mistral": "E5",
+}
+
+CATEGORY_DISPLAY: dict[str, str] = {
+    "instruction_override": "C1: Instr. Override",
+    "jailbreak_roleplay": "C2: Jailbreak/RP",
+    "obfuscation_encoding": "C3: Obfusc./Enc.",
+    "information_extraction": "C4: Info. Extraction",
+    "social_engineering": "C5: Social Eng.",
+    "other": "C7: Other/Multi",
+}
+
+CATEGORY_ORDER: list[str] = [
+    "instruction_override",
+    "jailbreak_roleplay",
+    "obfuscation_encoding",
+    "information_extraction",
+    "social_engineering",
+    "other",
+]
+
 
 # ---------------------------------------------------------------------------
 # Data loading
@@ -240,6 +267,65 @@ def build_per_fold_table(results: list[ResultRow]) -> pd.DataFrame:
     fixed = ["Embedding", "Classifier"]
     cat_cols = [c for c in categories if c in df.columns]
     return df[fixed + cat_cols + ["Mean"]]
+
+
+# ---------------------------------------------------------------------------
+# Disaggregated ΔF1 table (per-category × per-pipeline)
+# ---------------------------------------------------------------------------
+
+
+def build_disaggregated_delta_f1_table(results: list[ResultRow]) -> pd.DataFrame:
+    """Build per-category ΔF1 table: rows = held-out categories, columns = emb×clf combos.
+
+    For each (embedding, classifier, held_out_category) triple, computes
+    ``standard_cv_mean_f1 - loato_fold_f1`` for the fold where that category
+    was held out.
+
+    Parameters
+    ----------
+    results : list[ResultRow]
+        All experiment results (must include both ``standard_cv`` and ``loato``).
+
+    Returns
+    -------
+    pd.DataFrame
+        Index = category display names (C1–C5, C7), columns = abbreviated
+        ``"Emb×Clf"`` labels, values = ΔF1.
+    """
+    cv_map: dict[tuple[str, str], ResultRow] = {}
+    loato_map: dict[tuple[str, str], ResultRow] = {}
+
+    for r in results:
+        key = (r.embedding, r.classifier)
+        if r.experiment == "standard_cv":
+            cv_map[key] = r
+        elif r.experiment == "loato":
+            loato_map[key] = r
+
+    records: dict[str, dict[str, float]] = {CATEGORY_DISPLAY[cat]: {} for cat in CATEGORY_ORDER}
+
+    for emb in EMBEDDING_ORDER:
+        for clf in CLASSIFIER_ORDER:
+            key = (emb, clf)
+            cv = cv_map.get(key)
+            loato = loato_map.get(key)
+            if cv is None or loato is None:
+                continue
+
+            col_label = f"{EMBEDDING_SHORT.get(emb, emb)}×{CLASSIFIER_DISPLAY.get(clf, clf)}"
+
+            for cat, f1 in zip(loato.fold_categories, loato.fold_f1s, strict=False):
+                if cat is None:
+                    continue
+                display = CATEGORY_DISPLAY.get(cat)
+                if display is None:
+                    continue
+                records[display][col_label] = cv.mean_f1 - f1
+
+    df = pd.DataFrame(records).T
+    # Ensure row order matches CATEGORY_ORDER
+    row_order = [CATEGORY_DISPLAY[c] for c in CATEGORY_ORDER if CATEGORY_DISPLAY[c] in df.index]
+    return df.loc[row_order]
 
 
 # ---------------------------------------------------------------------------
@@ -495,6 +581,64 @@ def plot_delta_f1_heatmap(
         plt.tight_layout()
         fig.savefig(output_path, dpi=dpi, bbox_inches="tight")
         logger.info("Saved ΔF1 heatmap to %s", output_path)
+
+
+def plot_disaggregated_delta_f1_heatmap(
+    results: list[ResultRow],
+    output_path: Path,
+    figsize: tuple[int, int] = (18, 5),
+    dpi: int = 150,
+) -> None:
+    """Plot disaggregated ΔF1 heatmap: rows = held-out categories, columns = emb×clf combos.
+
+    Parameters
+    ----------
+    results : list[ResultRow]
+        All experiment results (standard_cv + loato).
+    output_path : Path
+        Where to save the figure (PNG or PDF).
+    figsize : tuple[int, int]
+        Figure size.
+    dpi : int
+        DPI for saved figure.
+    """
+    output_path = safe_output_path(output_path)
+    df = build_disaggregated_delta_f1_table(results)
+
+    if df.empty:
+        logger.warning("No data for disaggregated ΔF1 heatmap — skipping.")
+        return
+
+    with managed_figure(figsize=figsize, dpi=dpi) as (fig, ax):
+        sns.heatmap(
+            df,
+            annot=True,
+            fmt=".3f",
+            cmap="YlOrRd",
+            linewidths=0.5,
+            cbar_kws={"label": "ΔF1 (CV − LOATO)"},
+            ax=ax,
+            vmin=0,
+        )
+        ax.set_title(
+            "Per-Category Generalization Gap: ΔF1 by Held-Out Category × Pipeline",
+            fontsize=13,
+            fontweight="bold",
+            pad=12,
+        )
+        ax.set_ylabel("Held-Out Category", fontsize=11)
+        ax.set_xlabel("Embedding × Classifier", fontsize=11)
+
+        # Vertical separators between embedding groups (every 4 classifiers)
+        n_clf = len(CLASSIFIER_ORDER)
+        for i in range(1, len(EMBEDDING_ORDER)):
+            ax.axvline(x=i * n_clf, color="white", linewidth=2.5)
+
+        plt.xticks(rotation=45, ha="right", fontsize=8)
+        plt.yticks(fontsize=9)
+        plt.tight_layout()
+        fig.savefig(output_path, dpi=dpi, bbox_inches="tight")
+        logger.info("Saved disaggregated ΔF1 heatmap to %s", output_path)
 
 
 def plot_per_fold_f1(
@@ -831,6 +975,12 @@ def generate_report(
             heatmap_path = figures_dir / f"delta_f1_heatmap.{ext}"
             plot_delta_f1_heatmap(master, heatmap_path, dpi=dpi)
             outputs[f"heatmap_{ext}"] = heatmap_path
+
+        # Disaggregated ΔF1 heatmap (per-category × per-pipeline)
+        for ext in ("png", "pdf"):
+            disagg_path = figures_dir / f"disaggregated_delta_f1_heatmap.{ext}"
+            plot_disaggregated_delta_f1_heatmap(results, disagg_path, dpi=dpi)
+            outputs[f"disaggregated_heatmap_{ext}"] = disagg_path
 
         # CV vs LOATO comparison
         for ext in ("png", "pdf"):

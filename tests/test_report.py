@@ -9,6 +9,7 @@ import pytest
 
 from loato_bench.analysis.report import (
     ResultRow,
+    build_disaggregated_delta_f1_table,
     build_master_table,
     build_per_fold_table,
     generate_narrative_summary,
@@ -17,6 +18,7 @@ from loato_bench.analysis.report import (
     load_result_json,
     plot_cv_vs_loato_comparison,
     plot_delta_f1_heatmap,
+    plot_disaggregated_delta_f1_heatmap,
     plot_per_fold_f1,
     run_significance_tests,
     table_to_latex,
@@ -442,3 +444,48 @@ class TestGenerateReport:
 
         outputs = generate_report(empty_dir, output_dir)
         assert outputs == {}
+
+
+# ---------------------------------------------------------------------------
+# TestDisaggregatedHeatmap
+# ---------------------------------------------------------------------------
+
+
+class TestDisaggregatedHeatmap:
+    """Tests for disaggregated ΔF1 heatmap (per-category × per-pipeline)."""
+
+    def test_build_table_returns_dataframe(self, sample_results: list[ResultRow]) -> None:
+        df = build_disaggregated_delta_f1_table(sample_results)
+        assert not df.empty
+        # 6 held-out categories → 6 rows
+        assert len(df) == 6
+
+    def test_build_table_has_correct_columns(self, sample_results: list[ResultRow]) -> None:
+        df = build_disaggregated_delta_f1_table(sample_results)
+        # 1 embedding × 1 classifier → 1 column
+        assert len(df.columns) == 1
+        assert "Mini×LogReg" in df.columns
+
+    def test_delta_values_are_positive(self, sample_results: list[ResultRow]) -> None:
+        df = build_disaggregated_delta_f1_table(sample_results)
+        # CV mean F1 (0.96) > all LOATO folds (0.80-0.90)
+        assert (df.values >= 0).all()
+
+    def test_delta_values_correct(self, sample_results: list[ResultRow]) -> None:
+        df = build_disaggregated_delta_f1_table(sample_results)
+        # CV mean_f1 = 0.96, LOATO fold 0 (instruction_override) = 0.80
+        # So ΔF1 for C1 = 0.96 - 0.80 = 0.16
+        c1_delta = df.loc["C1: Instr. Override", "Mini×LogReg"]
+        assert abs(c1_delta - 0.16) < 1e-6
+
+    def test_plot_creates_file(self, sample_results: list[ResultRow], tmp_path: Path) -> None:
+        output = tmp_path / "disagg_heatmap.png"
+        plot_disaggregated_delta_f1_heatmap(sample_results, output)
+        assert output.exists()
+        assert output.stat().st_size > 0
+
+    def test_empty_results(self, tmp_path: Path) -> None:
+        output = tmp_path / "empty.png"
+        plot_disaggregated_delta_f1_heatmap([], output)
+        # Should not create file when no data
+        assert not output.exists()

@@ -217,8 +217,21 @@ We developed a 7-category taxonomy via 3-tier labeling: (1) source-specific
 mappings, (2) 32 regex patterns, and (3) GPT-4o-mini (temperature 0.0) for the
 remaining $\sim$47\% of unmapped samples. When multiple strategies overlap, we
 assign based on the dominant mechanism (e.g., an encoded jailbreak is C3, not
-C2). Manual spot-check on 200 Tier-3 labels found 91\% agreement with the LLM
-assignments; disagreements were concentrated at the C1/C7 boundary.
+C2). To validate Tier-3 labels, two annotators independently classified 200
+stratified samples each (22 overlapping) across all categories using only the
+definitions in Table~\ref{tab:taxonomy}. Annotator agreement with LLM-assigned
+labels was 24\% and 35\%; on the 22 overlapping samples, all three sources
+agreed on only 1 of 22 (5\%). Disagreements were systematic rather than random:
+one annotator defaulted to C1 (Instruction Override) as the base technique
+present in most injections, while the other defaulted to C7 (Other) when
+multiple strategies co-occurred. Both annotators reliably identified C4
+(Information Extraction), confirming it as the most distinctive category.
+These patterns indicate that the fine-grained taxonomy reflects
+LLM-consistent clusters rather than categories humans intuitively
+separate---a property we validate through template homogeneity
+(Section~\ref{sec:homogeneity}) rather than inter-annotator agreement.
+A separate manual review produced 1{,}065 category corrections (3.7\% of
+injection samples), predominantly reclassifying ambiguous samples to C7.
 
 \begin{table}[t]
 \centering
@@ -431,6 +444,17 @@ Statistical testing: 3/20 combinations show significant drops ($p < 0.05$,
 paired $t$-test): MiniLM $\times$ LogReg, MiniLM $\times$ XGBoost, BGE-Large
 $\times$ LogReg. With only 5--6 folds, most $p$-values fall in 0.06--0.15.
 
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=0.95\textwidth]{figures/disaggregated_delta_f1_heatmap.pdf}
+  \caption{Disaggregated \df{} by held-out attack category (rows) and
+    embedding-classifier pipeline (columns). C3 (Obfuscation/Encoding)
+    consistently shows the largest gaps across all pipelines; SVM columns
+    are hottest due to the Nystroem approximation. Vertical white lines
+    separate embedding groups.}
+  \label{fig:disagg-heatmap}
+\end{figure*}
+
 Fig.~\ref{fig:cm} shows confusion matrices for the best model (OpenAI-Small
 $\times$ MLP) across all 6 LOATO folds, confirming the classifier does not
 default to majority-class prediction. Even on the hardest fold (C3:
@@ -573,6 +597,17 @@ Instruction Override, \df{} = 0.037) while others cause large drops (C3:
 Obfuscation, \df{} = 0.090). Template homogeneity analysis
 (Section~\ref{sec:homogeneity}) shows this correlates with structural similarity
 to training categories ($r = -0.742$, $R^2 = 0.550$).
+Fig.~\ref{fig:disagg-heatmap} shows the full disaggregated \df{} across all
+held-out categories and embedding-classifier combinations, making this
+per-category variation immediately visible.
+
+\paragraph{C6 (Context Manipulation) is absent from LOATO.}
+With only 188 samples---12 short of the 200-sample threshold---C6 could not be
+included as a held-out fold. This is arguably the most deployment-relevant
+category, as context manipulation underpins many real-world indirect injection
+attacks in RAG and tool-use systems. Its underrepresentation in public datasets
+is itself a finding: evaluation benchmarks systematically undercount the attack
+strategies most relevant to production deployments.
 
 \paragraph{Practical recommendations.}
 \begin{enumerate}[nosep,leftmargin=*]
@@ -610,6 +645,22 @@ to training categories ($r = -0.742$, $R^2 = 0.550$).
 \item \textbf{Source confound in transfer}---direct$\to$indirect training and
   test sets come from different data sources, conflating technique shift with
   source shift (see Discussion).
+\item \textbf{Training data overlap for pre-trained baselines}---external
+  models such as Prompt-Guard-86M~\cite{meta2024promptguard} and Deepset's
+  DeBERTa classifier~\cite{deepset2023promptinjections} were likely trained on
+  Deepset-Prompt-Injections and possibly HackAPrompt data, both of which appear
+  in our benchmark. Any future evaluation of these pre-trained detectors on
+  LOATO-Bench should flag this overlap. Our own classifiers are trained
+  \emph{within} the benchmark's split protocol, so this confound does not
+  affect our reported \df{} results.
+\item \textbf{Taxonomy granularity}---a two-annotator spot-check (200 samples
+  each, 22 overlapping) revealed low inter-annotator agreement (5\% three-way
+  on overlap), with systematic disagreement over whether Instruction Override
+  (C1) subsumes most other categories. The LLM labels fine-grained modifier
+  techniques (obfuscation, roleplay, social engineering) that human annotators
+  do not consistently distinguish from C1. LOATO fold structure is validated
+  by template homogeneity rather than human category agreement; a coarsened
+  taxonomy may improve reliability in future work.
 \end{enumerate}
 
 % =============================================================================
